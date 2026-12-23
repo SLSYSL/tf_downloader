@@ -1,0 +1,16 @@
+[package]
+name = "tf_downloader"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cpui = "0.4.3"
+steam-depot-downloader-mod = "0.1.5"
+# steam-depot-downloader-mod 的 download() 必须运行在 tokio 运行时里；
+# 这里只声明创建运行时所需的最小特性，其余特性由依赖图统一提供。
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
+[profile.release]
+strip = true
+lto = "fat"
+codegen-units = 1
