@@ -52,9 +52,9 @@ use crate::util;
 const COPY_STRIDE: u64 = 4 * 1024 * 1024;
 
 /// How many blocking tasks may copy reused chunks into staging at once. Local disk is the
-/// bottleneck there, not the CDN, so this is independent of `max_downloads` and small: an
-/// update that reuses most of the old install moves real gigabytes through it.
-const COPY_PARALLELISM: usize = 4;
+/// bottleneck there, not the CDN, so this is independent of `max_downloads`. Raised for
+/// high-bandwidth links so disk staging doesn't serialize the download.
+const COPY_PARALLELISM: usize = 16;
 
 /// How many files may be in flight (planning, holding an open handle, waiting on chunks) at
 /// once, as a multiple of `max_downloads`, clamped to [`FILE_PARALLELISM_MIN`,
@@ -64,7 +64,7 @@ const COPY_PARALLELISM: usize = 4;
 /// the depot with EMFILE. The floor keeps enough small files queued to saturate the network.
 const FILE_PARALLELISM_FACTOR: usize = 4;
 const FILE_PARALLELISM_MIN: usize = 32;
-const FILE_PARALLELISM_MAX: usize = 256;
+const FILE_PARALLELISM_MAX: usize = 512;
 
 pub(crate) struct DownloadEngine {
     http: reqwest::Client,

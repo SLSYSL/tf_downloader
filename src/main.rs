@@ -244,11 +244,13 @@ impl Logger {
 const MAX_LOG_ENTRIES: usize = 5000;
 
 /// 命令行参数：`--dir <目录>` 跳过文件夹选择框直接开始下载；`--log <文件>` 记录日志；
-/// `--proxy <URL>` 走代理（如 http://127.0.0.1:7890）。
+/// `--proxy <URL>` 走代理（如 http://127.0.0.1:7890）；
+/// `--max-downloads <N>` 并发下载数（默认 128，宽带大的可调大）。
 struct LaunchArgs {
     dir: Option<PathBuf>,
     log: Option<PathBuf>,
     proxy: Option<String>,
+    max_downloads: Option<usize>,
 }
 
 fn parse_args() -> LaunchArgs {
@@ -256,6 +258,7 @@ fn parse_args() -> LaunchArgs {
         dir: None,
         log: None,
         proxy: None,
+        max_downloads: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -263,6 +266,7 @@ fn parse_args() -> LaunchArgs {
             "--dir" => args.dir = it.next().map(PathBuf::from),
             "--log" => args.log = it.next().map(PathBuf::from),
             "--proxy" => args.proxy = it.next().map(String::from),
+            "--max-downloads" => args.max_downloads = it.next().and_then(|v| v.parse().ok()),
             other => {
                 if args.dir.is_none() && !other.starts_with('-') {
                     args.dir = Some(PathBuf::from(other));
@@ -402,7 +406,7 @@ impl Shared {
 // 下载线程
 // ---------------------------------------------------------------------------
 
-fn start_download(shared: &Arc<Shared>, waker: Waker, out_dir: PathBuf, depots: &[DepotEntry]) {
+fn start_download(shared: &Arc<Shared>, waker: Waker, out_dir: PathBuf, depots: &[DepotEntry], max_downloads: usize) {
     {
         let mut st = shared.state.lock().unwrap();
         st.phase = Phase::Downloading;
@@ -432,7 +436,7 @@ fn start_download(shared: &Arc<Shared>, waker: Waker, out_dir: PathBuf, depots: 
         .collect();
     std::thread::Builder::new()
         .name("tf-download".to_owned())
-        .spawn(move || run_download(shared, waker, out_dir, pairs))
+        .spawn(move || run_download(shared, waker, out_dir, pairs, max_downloads))
         .expect("无法启动下载线程");
 }
 
@@ -454,6 +458,7 @@ fn run_download(
     waker: Waker,
     out_dir: PathBuf,
     pairs: Vec<(Vec<u8>, String)>,
+    max_downloads: usize,
 ) {
     let started = Instant::now();
 
@@ -510,8 +515,8 @@ fn run_download(
                 .app_id(APP_ID)
                 .depots(pairs.clone())
                 .output_dir(&out_dir)
-                // 提高并发数（默认 8 → 32），单文件多块并行拉取，提升下载速度。
-                .max_downloads(32)
+                // 提高并发数（默认 128，宽带大的可用 --max-downloads 调大），单文件多块并行拉取，提升下载速度。
+                .max_downloads(max_downloads)
                 .build()
             {
                 Ok(r) => r,
@@ -853,6 +858,8 @@ struct DownloaderApp {
     waker: Option<Waker>,
     /// `--dir` 自动模式：首帧直接开始下载。
     auto_dir: Option<PathBuf>,
+    /// 并发下载块数，宽带大的可调大。
+    max_downloads: usize,
 }
 
 impl DownloaderApp {
@@ -874,7 +881,7 @@ impl App for DownloaderApp {
         if let (Some(dir), Some(waker)) = (self.auto_dir.take(), self.waker.clone()) {
             match self.depots.as_ref() {
                 Ok(depots) => match std::fs::create_dir_all(&dir) {
-                    Ok(()) => start_download(&self.shared, waker, dir, depots),
+                    Ok(()) => start_download(&self.shared, waker, dir, depots, self.max_downloads),
                     Err(e) => {
                         let mut st = self.shared.state.lock().unwrap();
                         st.error = Some(format!("无法创建目录 {}: {e}", dir.display()));
@@ -985,7 +992,7 @@ impl DownloaderApp {
         if let Some([dir]) = ui.file_dialog_result("dest") {
             if let Some(waker) = self.waker.clone() {
                 if let Ok(depots) = self.depots.as_ref() {
-                    start_download(&self.shared, waker, dir.clone(), depots);
+                    start_download(&self.shared, waker, dir.clone(), depots, self.max_downloads);
                 }
             }
         } else if matches!(
@@ -1126,6 +1133,7 @@ fn main() -> Result<(), cpui::Error> {
         shared,
         waker: None,
         auto_dir: args.dir,
+        max_downloads: args.max_downloads.unwrap_or(128),
     };
 
     let options = Options::new(format!("{APP_NAME} 下载器"))
