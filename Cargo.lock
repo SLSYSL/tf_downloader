@@ -2833,8 +2833,6 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "steam-depot-downloader-mod"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13162e554061e3f8ff904618a3d9fa66f4c8720a305f39589b8e5dabc3a4b32"
 dependencies = [
  "aes",
  "base64 0.22.1",

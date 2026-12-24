@@ -10,6 +10,12 @@ steam-depot-downloader-mod = "0.1.5"
 # 这里只声明创建运行时所需的最小特性，其余特性由依赖图统一提供。
 tokio = { version = "1", default-features = false, features = ["rt"] }
 
+[patch.crates-io]
+# 本地修补的 steam-depot-downloader-mod：启用 Steam 目录 API 返回的中国服务器。
+# 原 crates.io 0.1.5 会丢弃 steam_china_only 的 CDN 节点，导致中国大陆用户
+# 无法就近下载；本补丁移除该过滤，保留中国节点供就近选择。
+steam-depot-downloader-mod = { path = "vendor/steam-depot-downloader-mod" }
+
 [profile.release]
 strip = true
 lto = "fat"

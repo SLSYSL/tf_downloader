@@ -47,7 +47,19 @@ const DEPOT_KEYS: &[(u32, &str)] = &[
 
 /// Steam 目录 API（api.steampowered.com）不可达时使用的内置 SteamPipe CDN 主机。
 /// 引擎会按顺序轮询并跳过失败的主机。
+///
+/// 顺序遵循 depotdownloader C# 原版的服务器选择思想：就近/优先级高的节点排前面，
+/// 失败后继续尝试下一个。中国大陆节点（已通过 DNS 验证可解析）排在最前，优先
+/// 尝试就近下载；若中国节点不可达或返回 403（中国 CDN 通常需要 CDN auth token，
+/// 本程序不登录 Steam 无法获取，见 steam-depot-downloader issue #424），则继续
+/// fallback 到海外节点，避免在单一失效节点上反复打转。
 const FALLBACK_CDN_HOSTS: &[&str] = &[
+    // 中国大陆就近节点（优先尝试）
+    "dl.steam.clngaa.com",
+    "st.dl.bscstorage.net",
+    "trts.baishancdnx.cn",
+    "xz.pphimalayanrt.com",
+    // 海外节点（fallback，按地理就近度大致排序）
     "cache1-hkg1.steamcontent.com",
     "cache1-sto1.steamcontent.com",
     "cache1-fra1.steamcontent.com",
@@ -179,9 +191,11 @@ fn load_depots() -> Result<Vec<DepotEntry>, String> {
     Ok(entries)
 }
 
-/// 简易日志：`--log <文件>` 时把关键事件与定期进度追加写入文件。
+/// 简易日志：`--log <文件>` 时把关键事件与定期进度追加写入文件，并保留在内存中供 GUI 滚动显示。
 struct Logger {
     file: Mutex<Option<std::fs::File>>,
+    /// 内存中保留的最近日志条目（GUI 可滚动展示）。
+    entries: Mutex<Vec<String>>,
 }
 
 impl Logger {
@@ -200,18 +214,34 @@ impl Logger {
         });
         Logger {
             file: Mutex::new(file),
+            entries: Mutex::new(Vec::new()),
         }
     }
 
     fn log(&self, line: impl std::fmt::Display) {
         use std::io::Write as _;
+        let secs = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
+        let message = format!("[{}] {}", fmt_utc_secs(secs), line);
         if let Some(file) = &mut *self.file.lock().unwrap() {
-            let secs = UNIX_EPOCH.elapsed().unwrap_or_default().as_secs() as i64;
-            let _ = writeln!(file, "[{}] {}", fmt_utc_secs(secs), line);
+            let _ = writeln!(file, "{}", message);
             let _ = file.flush();
         }
+        let mut entries = self.entries.lock().unwrap();
+        entries.push(message);
+        let len = entries.len();
+        if len > MAX_LOG_ENTRIES {
+            entries.drain(..len - MAX_LOG_ENTRIES);
+        }
+    }
+
+    /// 返回当前所有内存日志条目（副本），供 GUI 渲染。
+    fn entries(&self) -> Vec<String> {
+        self.entries.lock().unwrap().clone()
     }
 }
+
+/// 内存日志最多保留的条目数，超过后丢弃最旧的。
+const MAX_LOG_ENTRIES: usize = 5000;
 
 /// 命令行参数：`--dir <目录>` 跳过文件夹选择框直接开始下载；`--log <文件>` 记录日志；
 /// `--proxy <URL>` 走代理（如 http://127.0.0.1:7890）。
@@ -448,8 +478,14 @@ fn run_download(
     let outcome = runtime.block_on(async {
         // 轮流尝试两种服务器来源：Steam 目录 API（被阻断时失败）与
         // 内置 CDN 主机列表（API 不可用时的兜底）。
-        let mut use_fallback = false;
         let mut attempt = 0u32;
+        // 服务器来源选择：优先使用 Steam 目录 API（可返回地理就近节点，含中国节点）；
+        // 目录 API 失效后改用内置 CDN 列表并持续使用，每隔 REPROBE_DIRECTORY_EVERY
+        // 次 fallback 失败重新探测一次目录 API，避免反复浪费时间在已失效的接口上。
+        const REPROBE_DIRECTORY_EVERY: u32 = 3;
+        #[derive(Copy, Clone)]
+        enum Source { Directory, Fallback(u32) }
+        let mut source = Source::Directory;
         'outer: loop {
             if shared.cancel_flag.load(Ordering::Relaxed) {
                 break AttemptOutcome::Cancelled;
@@ -465,7 +501,7 @@ fn run_download(
                 st.speed = 0.0;
                 st.message = format!(
                     "第 {attempt} 次尝试（{}）…",
-                    if use_fallback { "内置 CDN 列表" } else { "目录 API" }
+                    match source { Source::Directory => "目录 API", Source::Fallback(_) => "内置 CDN 列表" }
                 );
             }
             shared.wake(&waker, true);
@@ -474,25 +510,23 @@ fn run_download(
                 .app_id(APP_ID)
                 .depots(pairs.clone())
                 .output_dir(&out_dir)
+                // 提高并发数（默认 8 → 32），单文件多块并行拉取，提升下载速度。
+                .max_downloads(32)
                 .build()
             {
                 Ok(r) => r,
                 Err(e) => break AttemptOutcome::Failed(format!("下载参数无效: {e}")),
             };
 
-            let downloader = if use_fallback {
-                match DepotDownloader::builder()
+            let downloader = match source {
+                Source::Directory => DepotDownloader::new(),
+                Source::Fallback(_) => DepotDownloader::builder()
                     .cdn_servers(fallback_cdn_servers())
-                    .build()
-                {
-                    Ok(d) => d,
-                    Err(e) => break AttemptOutcome::Failed(format!("初始化下载器失败: {e}")),
-                }
-            } else {
-                match DepotDownloader::new() {
-                    Ok(d) => d,
-                    Err(e) => break AttemptOutcome::Failed(format!("初始化下载器失败: {e}")),
-                }
+                    .build(),
+            };
+            let downloader = match downloader {
+                Ok(d) => d,
+                Err(e) => break AttemptOutcome::Failed(format!("初始化下载器失败: {e}")),
             };
 
             let mut handle = downloader.download(request);
@@ -517,6 +551,21 @@ fn run_download(
                             shared
                                 .logger
                                 .log(format_args!("CDN 服务器就绪（{servers} 个）"));
+                            true
+                        }
+                        ProgressEvent::CdnLatencyProbed { results } => {
+                            let mut lines = vec!["CDN 延迟探测结果：".to_owned()];
+                            for (host, latency_ms) in &results {
+                                let mark = if *latency_ms == u64::MAX {
+                                    "不可达".to_owned()
+                                } else {
+                                    format!("{latency_ms} ms")
+                                };
+                                lines.push(format!("  {host}: {mark}"));
+                            }
+                            let detail = lines.join("\n");
+                            st.message = "CDN 延迟探测完成".to_owned();
+                            shared.logger.log(format_args!("{detail}"));
                             true
                         }
                         ProgressEvent::ManifestLoaded {
@@ -684,11 +733,29 @@ fn run_download(
                 }
             }
 
-            // 网络类失败：轮换服务器来源，等待后重试（期间随时可取消）。
-            use_fallback = !use_fallback;
-            shared.logger.log("网络不可用，30 秒后自动重试…");
+            // 网络类失败：选择下一次尝试的服务器来源，等待后重试（期间随时可取消）。
+            match &mut source {
+                Source::Directory => {
+                    // 目录 API 不可达：切换到内置 CDN 列表并持续使用。
+                    source = Source::Fallback(0);
+                    shared.logger.log("目录 API 不可达，已切换到内置 CDN 列表，10 秒后自动重试…");
+                }
+                Source::Fallback(n) => {
+                    *n += 1;
+                    if *n >= REPROBE_DIRECTORY_EVERY {
+                        // 已连续多次 fallback 失败，重新探测目录 API（可能已恢复）。
+                        source = Source::Directory;
+                        shared.logger.log("内置 CDN 列表亦不可达，10 秒后重新探测目录 API 并重试…");
+                    } else {
+                        shared.logger.log(format!(
+                            "内置 CDN 列表不可达（已连续 {} 次），10 秒后自动重试…",
+                            *n
+                        ));
+                    }
+                }
+            }
             let mut waited = 0u32;
-            while waited < 60 {
+            while waited < 20 {
                 if shared.cancel_flag.load(Ordering::Relaxed) {
                     break 'outer AttemptOutcome::Cancelled;
                 }
@@ -696,10 +763,16 @@ fn run_download(
                 waited += 1;
                 {
                     let mut st = shared.state.lock().unwrap();
+                    let (src, remain) = match &source {
+                        Source::Directory => ("目录 API", 0),
+                        Source::Fallback(n) => ("内置 CDN 列表", REPROBE_DIRECTORY_EVERY.saturating_sub(*n)),
+                    };
                     st.message = format!(
-                        "网络不可用，{} 秒后进行第 {} 次尝试…",
-                        (60 - waited) / 2,
-                        attempt + 1
+                        "网络不可用，{} 秒后进行第 {} 次尝试（{}，还剩 {} 次 fallback 尝试）…",
+                        (20 - waited) / 2,
+                        attempt + 1,
+                        src,
+                        remain
                     );
                 }
                 shared.wake(&waker, false);
@@ -853,6 +926,26 @@ impl App for DownloaderApp {
                 Phase::Failed => self.ui_failed(ui, &snap),
                 Phase::Cancelled => self.ui_cancelled(ui),
             }
+
+            // 可滚动日志面板（始终显示在底部）。
+            ui.separator();
+            ui.heading("日志").text_sm();
+            let log_entries = self.shared.logger.entries();
+            ui.scroll()
+                .w_fill()
+                .h(120)
+                .bg_muted()
+                .rounded_md()
+                .p(8)
+                .gap(2)
+                .mono()
+                .text_sm()
+                .stick_to_end()
+                .children(|ui| {
+                    for entry in &log_entries {
+                        ui.text(format_args!("{}", entry));
+                    }
+                });
         });
     }
 }
