@@ -331,6 +331,8 @@ struct DownloadState {
     net_bytes: u64,
     /// 解压字节/秒（指数平滑）。
     speed: f64,
+    /// 磁盘读取字节/秒（文件校验阶段，指数平滑）。
+    disk_speed: f64,
     out_dir: Option<PathBuf>,
     error: Option<String>,
     duration: Option<Duration>,
@@ -350,6 +352,7 @@ impl DownloadState {
             bytes_done: 0,
             net_bytes: 0,
             speed: 0.0,
+            disk_speed: 0.0,
             out_dir: None,
             error: None,
             duration: None,
@@ -602,6 +605,29 @@ fn run_download(
                         ProgressEvent::FileVerifying { path, .. } => {
                             st.current_file = path.display().to_string();
                             st.message = "正在校验已有文件…".to_owned();
+                            false
+                        }
+                        ProgressEvent::DiskSpeedMeasured {
+                            path,
+                            bytes_read,
+                            elapsed_ms,
+                            speed_bps,
+                            ..
+                        } => {
+                            st.current_file = path.display().to_string();
+                            let inst = speed_bps as f64;
+                            st.disk_speed = if st.disk_speed <= 0.0 {
+                                inst
+                            } else {
+                                st.disk_speed * 0.7 + inst * 0.3
+                            };
+                            shared.logger.log(format_args!(
+                                "磁盘校验 {}：读取 {}，耗时 {} ms，{}",
+                                path.display(),
+                                fmt_size(bytes_read),
+                                elapsed_ms,
+                                fmt_size(speed_bps as u64) + "/s"
+                            ));
                             false
                         }
                         ProgressEvent::FileStarted { path, .. } => {
@@ -1021,7 +1047,11 @@ impl DownloaderApp {
             fmt_size(snap.bytes_done),
             fmt_size(snap.bytes_total),
             fmt_size(snap.net_bytes),
-            fmt_speed(snap.speed),
+            if snap.disk_speed > 0.0 {
+                format!("磁盘 {}", fmt_speed(snap.disk_speed))
+            } else {
+                fmt_speed(snap.speed)
+            },
         ))
         .muted();
         ui.text(format_args!(

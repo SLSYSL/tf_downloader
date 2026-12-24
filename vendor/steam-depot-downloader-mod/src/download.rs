@@ -127,6 +127,8 @@ struct FilePlan {
     /// Bytes of `reused_bytes` that still have to be copied into staging. Excluded from the
     /// progress seed so copied bytes are counted once, by the copy job that moves them.
     copy_bytes: u64,
+    /// Bytes read from disk during the plan/verify pass (used to report disk read speed).
+    disk_read_bytes: u64,
     /// The file already existed on disk (drives the `FileVerifying` progress event).
     existed: bool,
     /// Nothing to do at all (content is provably identical to the previous install).
@@ -589,6 +591,7 @@ impl DownloadEngine {
 
         // Plan (blocking: one stat of the target, then positional reads for chunk
         // verification). The file's own chunks are moved in, not cloned.
+        let plan_start = Instant::now();
         let plan = {
             let plan_input = PlanInput {
                 final_path: final_path.clone(),
@@ -602,6 +605,7 @@ impl DownloadEngine {
                 .await
                 .map_err(|e| Error::TaskFailed(e.to_string()))??
         };
+        let plan_elapsed = plan_start.elapsed();
 
         if plan.existed {
             self.emit(ProgressEvent::FileVerifying {
@@ -609,6 +613,18 @@ impl DownloadEngine {
                 path: display_path.clone(),
             })
             .await;
+            // 报告文件校验阶段的磁盘读取速度（非网络下载）。
+            if plan.disk_read_bytes > 0 && plan_elapsed.as_secs_f64() > 0.0 {
+                let speed_bps = plan.disk_read_bytes as f64 / plan_elapsed.as_secs_f64();
+                self.emit(ProgressEvent::DiskSpeedMeasured {
+                    depot_id: ctx.depot_id,
+                    path: display_path.clone(),
+                    bytes_read: plan.disk_read_bytes,
+                    elapsed_ms: plan_elapsed.as_millis() as u64,
+                    speed_bps: speed_bps as u64,
+                })
+                .await;
+            }
         }
 
         self.emit(ProgressEvent::FileStarted {
@@ -1041,12 +1057,14 @@ fn plan_reuse_from_old(
 
     let mut covered = vec![false; chunks.len()];
     let mut copies = Vec::new();
+    let mut disk_read_bytes = 0u64;
 
     // A bad/unreadable existing file simply degrades to a full download.
     let Ok(source) = std::fs::File::open(final_path) else {
         return Ok(FilePlan {
             downloads: chunks,
             fresh: true,
+            disk_read_bytes,
             ..FilePlan::default()
         });
     };
@@ -1068,6 +1086,7 @@ fn plan_reuse_from_old(
         }
         buf.clear();
         buf.resize(old_chunk.len_uncompressed as usize, 0);
+        disk_read_bytes += u64::from(old_chunk.len_uncompressed);
         if fileio::read_at(&source, &mut buf, old_chunk.offset).is_err() {
             continue;
         }
@@ -1116,6 +1135,7 @@ fn plan_reuse_from_old(
             downloads,
             reused_bytes: copy_bytes,
             copy_bytes: 0,
+            disk_read_bytes,
             ..FilePlan::default()
         });
     }
@@ -1129,6 +1149,7 @@ fn plan_reuse_from_old(
         copies,
         reused_bytes: copy_bytes,
         copy_bytes,
+        disk_read_bytes,
         staging: true,
         ..FilePlan::default()
     })
@@ -1141,6 +1162,7 @@ fn plan_verify_in_place(
 ) -> Result<FilePlan> {
     let mut chunks = chunks;
     let mut reused_bytes = 0u64;
+    let mut disk_read_bytes = 0u64;
 
     let source = std::fs::File::open(final_path).ok();
     // One read buffer for the whole file's verification pass.
@@ -1154,6 +1176,8 @@ fn plan_verify_in_place(
         let ok = if let (Some(source), true) = (&source, readable) {
             buf.clear();
             buf.resize(chunks[read].len_uncompressed as usize, 0);
+            let len = u64::from(chunks[read].len_uncompressed);
+            disk_read_bytes += len;
             fileio::read_at(source, &mut buf, chunks[read].offset).is_ok()
                 && util::adler32_seed0(&buf) == chunks[read].adler32
         } else {
@@ -1172,6 +1196,7 @@ fn plan_verify_in_place(
         downloads: chunks,
         reused_bytes,
         copy_bytes: 0,
+        disk_read_bytes,
         ..FilePlan::default()
     })
 }
