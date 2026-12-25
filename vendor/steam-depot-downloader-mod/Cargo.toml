@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 name = "steam-depot-downloader-mod"
-version = "0.1.5"
+version = "0.2.0"
 build = false
 exclude = ["tests/fixtures"]
 autolib = false
@@ -46,17 +46,20 @@ name = "live_download"
 path = "tests/live_download.rs"
 
 [dependencies.aes]
-version = "0.8"
+version = "0.9"
 
 [dependencies.base64]
-version = "0.22"
+version = "0.23"
 
 [dependencies.bytes]
 version = "1"
 
 [dependencies.cbc]
-version = "0.1"
-features = ["alloc"]
+version = "0.2"
+features = [
+    "alloc",
+    "block-padding",
+]
 
 [dependencies.futures]
 version = "0.3"
@@ -69,9 +72,9 @@ features = ["raw_decoder"]
 version = "0.14"
 
 [dependencies.reqwest]
-version = "0.12"
+version = "0.13"
 features = [
-    "rustls-tls",
+    "rustls",
     "stream",
 ]
 default-features = false
@@ -84,7 +87,7 @@ features = ["derive"]
 version = "1"
 
 [dependencies.sha1]
-version = "0.10"
+version = "0.11"
 
 [dependencies.simd-adler32]
 version = "0.3"
@@ -115,7 +118,7 @@ features = ["deflate"]
 default-features = false
 
 [dependencies.zstd]
-version = "0.13"
+version = "0.14"
 
 [dev-dependencies.crc32fast]
 version = "1"

@@ -607,29 +607,6 @@ fn run_download(
                             st.message = "正在校验已有文件…".to_owned();
                             false
                         }
-                        ProgressEvent::DiskSpeedMeasured {
-                            path,
-                            bytes_read,
-                            elapsed_ms,
-                            speed_bps,
-                            ..
-                        } => {
-                            st.current_file = path.display().to_string();
-                            let inst = speed_bps as f64;
-                            st.disk_speed = if st.disk_speed <= 0.0 {
-                                inst
-                            } else {
-                                st.disk_speed * 0.7 + inst * 0.3
-                            };
-                            shared.logger.log(format_args!(
-                                "磁盘校验 {}：读取 {}，耗时 {} ms，{}",
-                                path.display(),
-                                fmt_size(bytes_read),
-                                elapsed_ms,
-                                fmt_size(speed_bps as u64) + "/s"
-                            ));
-                            false
-                        }
                         ProgressEvent::FileStarted { path, .. } => {
                             st.current_file = path.display().to_string();
                             false

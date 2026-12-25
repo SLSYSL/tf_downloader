@@ -81,6 +81,9 @@ impl CdnServer {
         if ty != "SteamCache" && ty != "CDN" {
             return None;
         }
+        if server.steam_china_only.unwrap_or(false) {
+            return None;
+        }
 
         let host = server
             .vhost
@@ -107,9 +110,7 @@ impl CdnServer {
 /// Query Steam's public content server directory.
 ///
 /// Returns usable servers sorted by ascending weighted load (matching DepotDownloader's
-/// effective pick order), excluding non-cache server types. China-only hosts (`steam_china_only`
-/// = true) are kept so users in mainland China can use nearby cache servers; the directory
-/// response still steers non-China clients away from them in practice.
+/// effective pick order), excluding China-only hosts and non-cache server types.
 pub(crate) async fn fetch_servers(http: &reqwest::Client) -> Result<Vec<CdnServer>> {
     let response = http.get(DIRECTORY_URL).send().await?;
     let status = response.status();
@@ -157,7 +158,7 @@ mod tests {
                     host: Some("cm.example".to_owned()),
                     ..Default::default()
                 },
-                // china-only hosts are kept (enabled)
+                // skippable: china only
                 CContentServerDirectoryServerInfo {
                     r#type: Some("CDN".to_owned()),
                     host: Some("china.example".to_owned()),
@@ -195,16 +196,13 @@ mod tests {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        assert_eq!(servers.len(), 3);
+        assert_eq!(servers.len(), 2);
         assert_eq!(servers[0].host, "a.example");
         assert_eq!(servers[0].port, 80);
         assert!(!servers[0].https);
         assert_eq!(servers[1].host, "b.example");
         assert_eq!(servers[1].port, 443);
         assert!(servers[1].https);
-        assert_eq!(servers[2].host, "china.example");
-        assert_eq!(servers[2].port, 80);
-        assert!(!servers[2].https);
     }
 
     #[test]

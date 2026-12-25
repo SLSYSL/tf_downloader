@@ -23,16 +23,6 @@ pub enum ProgressEvent {
     /// Each entry is `(host, latency_ms)`; `u64::MAX` means the probe failed.
     CdnLatencyProbed { results: Vec<(String, u64)> },
 
-    /// Disk read speed measured while verifying an existing file (file I/O, not network).
-    /// `speed_bps` is bytes per second read from disk during the plan/verify pass.
-    DiskSpeedMeasured {
-        depot_id: u32,
-        path: PathBuf,
-        bytes_read: u64,
-        elapsed_ms: u64,
-        speed_bps: u64,
-    },
-
     /// A depot's manifest was parsed (before filenames are decrypted / keys are checked).
     ManifestLoaded {
         depot_id: u32,
